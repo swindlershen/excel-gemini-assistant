@@ -113,29 +113,78 @@ function sanitizeProps(cell: Excel.CellProperties): Excel.SettableCellProperties
 
 const ALL_EDGES = ["EdgeTop", "EdgeBottom", "EdgeLeft", "EdgeRight", "InsideHorizontal", "InsideVertical"] as const;
 
-/** Captures formulas, number formats and (for small ranges) cell formatting; returns an undo op. */
-async function snapshotRange(sheetName: string | undefined, address: string): Promise<UndoOp | null> {
+export interface SnapshotOptions {
+  includeContent?: boolean;
+  includeColumnWidths?: boolean;
+}
+
+/** Captures formulas (optional), number formats, cell formatting, and column widths; returns an undo op. */
+async function snapshotRange(
+  sheetName: string | undefined,
+  address: string,
+  opts: SnapshotOptions = {}
+): Promise<UndoOp | null> {
+  const includeContent = opts.includeContent !== false;
+  const includeColumnWidths = opts.includeColumnWidths === true;
+
   return Excel.run(async (ctx) => {
     const ws = getSheet(ctx, sheetName);
     ws.load("name");
-    const r = ws.getRange(address);
-    r.load("cellCount");
+    let r = ws.getRange(address);
+    r.load(["cellCount", "columnCount", "address"]);
     await ctx.sync();
-    if (r.cellCount > MAX_SNAPSHOT_CELLS) return null;
-    r.load(["formulas", "numberFormat"]);
+
+    // Capture original column widths before any intersection (e.g. for 'C:C' or 'A2:H10').
+    let colWidths: { colIndex: number; width: number }[] | null = null;
+    if (includeColumnWidths && r.columnCount <= 100) {
+      r.load("columnIndex");
+      const cols = Array.from({ length: r.columnCount }, (_, i) => {
+        const c = r.getColumn(i);
+        c.format.load("columnWidth");
+        return c;
+      });
+      await ctx.sync();
+      colWidths = cols.map((c, i) => ({ colIndex: r.columnIndex + i, width: c.format.columnWidth }));
+    }
+
+    // For whole-row/whole-column or huge ranges, shrink to the sheet's used range so snapshots don't get skipped.
+    let snapAddress = stripSheet(r.address);
+    if (r.cellCount > MAX_PROPS_SNAPSHOT_CELLS) {
+      const used = ws.getUsedRangeOrNullObject(true);
+      const inter = r.getIntersectionOrNullObject(used);
+      inter.load(["cellCount", "address"]);
+      await ctx.sync();
+      if (!inter.isNullObject && inter.cellCount > 0) {
+        r = inter;
+        snapAddress = stripSheet(inter.address);
+      }
+    }
+
+    const sheet = ws.name;
+    if (r.cellCount > MAX_SNAPSHOT_CELLS) {
+      if (!colWidths) return null;
+      return async () => {
+        await Excel.run(async (ctx2) => {
+          const ws2 = ctx2.workbook.worksheets.getItem(sheet);
+          for (const cw of colWidths!) ws2.getRangeByIndexes(0, cw.colIndex, 1, 1).format.columnWidth = cw.width;
+          await ctx2.sync();
+        });
+      };
+    }
+
+    const loadFields = includeContent ? ["formulas", "numberFormat"] : ["numberFormat"];
+    r.load(loadFields);
     let propsResult: OfficeExtension.ClientResult<Excel.CellProperties[][]> | null = null;
     if (r.cellCount <= MAX_PROPS_SNAPSHOT_CELLS) propsResult = r.getCellProperties(PROPS_LOAD);
     try {
       await ctx.sync();
     } catch {
-      // getCellProperties unsupported on this Excel build: retry without formatting.
       propsResult = null;
-      r.load(["formulas", "numberFormat"]);
+      r.load(loadFields);
       await ctx.sync();
     }
 
-    const sheet = ws.name;
-    const formulas = r.formulas;
+    const formulas = includeContent ? r.formulas : null;
     const numberFormat = r.numberFormat;
     const props = propsResult ? propsResult.value.map((row) => row.map(sanitizeProps)) : null;
 
@@ -144,37 +193,51 @@ async function snapshotRange(sheetName: string | undefined, address: string): Pr
       const step = async (label: string, fn: (rg: Excel.Range) => void) => {
         try {
           await Excel.run(async (ctx2) => {
-            fn(ctx2.workbook.worksheets.getItem(sheet).getRange(address));
+            fn(ctx2.workbook.worksheets.getItem(sheet).getRange(snapAddress));
             await ctx2.sync();
           });
         } catch (e) {
           errors.push(`${label}: ${(e as Error).message}`);
         }
       };
-      await step("取消合并", (rg) => rg.unmerge());
-      await step("还原内容", (rg) => (rg.formulas = formulas));
-      await step("还原数字格式", (rg) => (rg.numberFormat = numberFormat));
-      if (props) {
-        await step("还原格式", (rg) => {
-          rg.format.fill.clear();
-          ALL_EDGES.forEach((e) => (rg.format.borders.getItem(e).style = "None"));
-          rg.format.font.bold = false;
-          rg.format.font.italic = false;
-          rg.setCellProperties(props);
-        });
+
+      if (includeContent && formulas) {
+        await step("取消合并", (rg) => rg.unmerge());
+        await step("还原内容", (rg) => (rg.formulas = formulas));
       }
-      // Content restore is what matters; only fail if that failed.
-      const fatal = errors.filter((e) => e.startsWith("还原内容"));
-      if (fatal.length) throw new Error(`${sheet}!${address} ${fatal.join("; ")}`);
-      if (errors.length) console.warn("Undo formatting partially failed", errors);
+      if (props) {
+        // Clear all formats first so white header fonts / fills / borders reset cleanly back to defaults.
+        await step("清除临时格式", (rg) => rg.clear("Formats"));
+        await step("还原数字格式", (rg) => (rg.numberFormat = numberFormat));
+        await step("还原格式", (rg) => rg.setCellProperties(props));
+      } else {
+        await step("还原数字格式", (rg) => (rg.numberFormat = numberFormat));
+      }
+      if (colWidths) {
+        try {
+          await Excel.run(async (ctx2) => {
+            const ws2 = ctx2.workbook.worksheets.getItem(sheet);
+            for (const cw of colWidths!) ws2.getRangeByIndexes(0, cw.colIndex, 1, 1).format.columnWidth = cw.width;
+            await ctx2.sync();
+          });
+        } catch (e) {
+          errors.push(`还原列宽: ${(e as Error).message}`);
+        }
+      }
+      if (errors.length) throw new Error(`${sheet}!${snapAddress} ${errors.join("; ")}`);
     };
   });
 }
 
-export async function pushSnapshot(tctx: ToolContext, sheet: string | undefined, address: string) {
+export async function pushSnapshot(
+  tctx: ToolContext,
+  sheet: string | undefined,
+  address: string,
+  opts?: SnapshotOptions
+) {
   // Sheets created in this turn are simply deleted on undo; no need to snapshot them.
   if (sheet && tctx.createdSheets?.has(sheet)) return;
-  const op = await snapshotRange(sheet, address);
+  const op = await snapshotRange(sheet, address, opts);
   if (op) tctx.undo.push(op);
 }
 
@@ -322,11 +385,25 @@ export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
   },
   {
     name: "create_table",
-    description: "将区域转为 Excel 表格。",
+    description: "将区域转为 Excel 表格(注意：超级表会把表头公式转为纯文本，原表表头含公式时请优先用 copy_to_new_sheet)。",
     parameters: {
       type: "OBJECT",
       properties: { sheet: SHEET, address: S("数据区域"), has_headers: B("含表头，默认true"), name: S("表名"), style: S("样式") },
       required: ["address"],
+    },
+  },
+  {
+    name: "copy_to_new_sheet",
+    description: "将指定区域(省略 address 则用当前选区)按计算值复制到自动新建的工作表(不改动原表)，可选直接整理为带表头样式的表格。",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        sheet: SHEET,
+        address: S("源区域，省略则使用当前选区"),
+        new_sheet_name: S("新表名，默认 '结算汇总'，重名自动加序号"),
+        as_table: B("是否整理为带表头样式的表格，默认 true"),
+        style: S("表格样式，默认 'TableStyleMedium2'"),
+      },
     },
   },
   {
@@ -390,6 +467,7 @@ export const WRITE_TOOLS = new Set([
   "add_sheet",
   "rename_sheet",
   "create_table",
+  "copy_to_new_sheet",
   "create_chart",
   "sort_range",
 ]);
@@ -402,6 +480,7 @@ export const TERMINAL_WRITE_TOOLS = new Set([
   "sort_range",
   "rename_sheet",
   "create_table",
+  "copy_to_new_sheet",
   "create_chart",
   "select_range",
 ]);
@@ -420,6 +499,7 @@ export const TOOL_LABELS: Record<string, string> = {
   add_sheet: "新建工作表",
   rename_sheet: "重命名工作表",
   create_table: "创建表格",
+  copy_to_new_sheet: "复制到新表并整理",
   create_chart: "创建图表",
   sort_range: "排序",
   find_in_workbook: "搜索",
@@ -592,7 +672,10 @@ const BORDER_EDGES_ALL = [...BORDER_EDGES_OUTLINE, "InsideHorizontal", "InsideVe
 
 async function formatRange(a: Args, tctx: ToolContext): Promise<ToolResult> {
   const t = await resolveTarget(a);
-  await pushSnapshot(tctx, t.sheet, t.address);
+  await pushSnapshot(tctx, t.sheet, t.address, {
+    includeContent: false,
+    includeColumnWidths: typeof a.column_width === "number" || a.autofit_columns === true,
+  });
   await Excel.run(async (ctx) => {
     const r = ctx.workbook.worksheets.getItem(t.sheet).getRange(t.address);
     const f = r.format;
@@ -907,6 +990,95 @@ export async function getSelectionInfo(maxCells = 200, includeFormulas = false) 
   });
 }
 
+/** Copies a range (or current selection) by values + number formats into a brand-new sheet without touching the source. */
+export async function copyToNewSheet(a: Args, tctx: ToolContext): Promise<ToolResult> {
+  const baseName = str(a.new_sheet_name) ?? "结算汇总";
+  const asTable = a.as_table !== false;
+  const style = str(a.style) ?? "TableStyleMedium2";
+  const rawAddr = str(a.address);
+  const explicit = rawAddr ? splitAddress(str(a.sheet), rawAddr) : null;
+
+  const res = await Excel.run(async (ctx) => {
+    const sheets = ctx.workbook.worksheets;
+    sheets.load("items/name");
+    const active = sheets.getActiveWorksheet();
+    active.load("name");
+    const srcSheet = explicit?.sheet ? sheets.getItem(explicit.sheet) : active;
+    srcSheet.load("name");
+    const src = explicit ? srcSheet.getRange(explicit.address) : ctx.workbook.getSelectedRange();
+    src.load(["address", "rowCount", "columnCount", "cellCount"]);
+    await ctx.sync();
+
+    if (src.cellCount < 2) throw new Error("请先在工作表中选中至少包含表头和数据的区域。");
+
+    // Pick a unique sheet name (结算汇总, 结算汇总_2, ...).
+    const existing = new Set(sheets.items.map((s) => s.name));
+    let targetName = baseName;
+    let idx = 2;
+    while (existing.has(targetName)) targetName = `${baseName}_${idx++}`;
+
+    const dstSheet = sheets.add(targetName);
+    const dst = dstSheet.getRangeByIndexes(0, 0, src.rowCount, src.columnCount);
+    dst.copyFrom(src, "Values");
+    if (src.cellCount <= 20000) {
+      src.load("numberFormat");
+      await ctx.sync();
+      dst.numberFormat = src.numberFormat;
+    }
+
+    let tableName: string | null = null;
+    if (asTable) {
+      const tbl = dstSheet.tables.add(dst, true);
+      tbl.style = style;
+      tbl.load("name");
+      await ctx.sync();
+      tableName = tbl.name;
+    }
+    dst.format.autofitColumns();
+    dstSheet.freezePanes.freezeRows(1);
+    dstSheet.activate();
+    dst.select();
+    dst.load("address");
+    await ctx.sync();
+
+    return {
+      sourceSheet: srcSheet.name,
+      sourceAddress: stripSheet(src.address),
+      newSheet: targetName,
+      newAddress: stripSheet(dst.address),
+      rows: src.rowCount,
+      cols: src.columnCount,
+      tableName,
+    };
+  });
+
+  tctx.createdSheets ??= new Set();
+  tctx.createdSheets.add(res.newSheet);
+  tctx.undo.push(async () =>
+    Excel.run(async (ctx) => {
+      const sheets = ctx.workbook.worksheets;
+      const orig = sheets.getItemOrNullObject(res.sourceSheet);
+      const ws = sheets.getItemOrNullObject(res.newSheet);
+      await ctx.sync();
+      if (!orig.isNullObject) orig.activate();
+      if (!ws.isNullObject) ws.delete();
+      await ctx.sync();
+    })
+  );
+
+  return {
+    response: {
+      source: `${res.sourceSheet}!${res.sourceAddress}`,
+      new_sheet: res.newSheet,
+      range: `${res.newSheet}!${res.newAddress}`,
+      rows: res.rows,
+      columns: res.cols,
+      ...(res.tableName ? { table: res.tableName } : {}),
+    },
+    changed: [{ sheet: res.newSheet, address: res.newAddress }],
+  };
+}
+
 export async function executeTool(name: string, args: Args, tctx: ToolContext): Promise<ToolResult> {
   switch (name) {
     case "get_workbook_info":
@@ -939,6 +1111,8 @@ export async function executeTool(name: string, args: Args, tctx: ToolContext): 
       return renameSheet(args, tctx);
     case "create_table":
       return createTable(args, tctx);
+    case "copy_to_new_sheet":
+      return copyToNewSheet(args, tctx);
     case "create_chart":
       return createChart(args, tctx);
     case "sort_range":

@@ -10,6 +10,7 @@ import {
   ToolContext,
   UndoOp,
   WRITE_TOOLS,
+  copyToNewSheet,
   executeTool,
   getSelectionInfo,
   selectAddress,
@@ -977,6 +978,35 @@ function bindAttachments() {
   });
 }
 
+async function runLocalCopyToTable() {
+  if (busy) return;
+  addUserMessage("把选中区域整理成表格（新建「结算汇总」）");
+  const block = newAssistantBlock();
+  const undoOps: UndoOp[] = [];
+  const tctx: ToolContext = { undo: undoOps };
+  setBusy(true);
+  statusText.textContent = "正在复制到新工作表…";
+  try {
+    if (!inExcel()) throw new Error("当前不在 Excel 环境中。");
+    const r = await copyToNewSheet({ new_sheet_name: "结算汇总", as_table: true }, tctx);
+    const info = r.response as { source: string; new_sheet: string; range: string; rows: number; columns: number };
+    const md = el("div", "md");
+    renderMarkdown(
+      md,
+      `已将 \`${info.source}\` 按计算值复制到新建工作表 **「${info.new_sheet}」**（${info.rows} 行 × ${info.columns} 列），并整理为带表头样式的表格、冻结首行、自适应列宽。\n\n原表未做任何修改；点击下方撤销将直接删除「${info.new_sheet}」。`
+    );
+    block.appendChild(md);
+    const foot = el("div", "hint", "✓ 本地执行 · 0 次 AI 调用 · $0.000");
+    block.appendChild(foot);
+  } catch (e) {
+    addError(block, `操作失败：${(e as Error).message || e}`);
+  } finally {
+    setBusy(false);
+    renderTurnFooter(block, undoOps, {}, 0);
+    refreshSelectionPill();
+  }
+}
+
 function init() {
   bindSettings();
   bindAttachments();
@@ -994,7 +1024,9 @@ function init() {
       send();
     }
   });
-  document.querySelectorAll<HTMLButtonElement>(".chip:not(.invoice)").forEach((c) => {
+  const tableChip = document.getElementById("tableChip");
+  if (tableChip) tableChip.onclick = runLocalCopyToTable;
+  document.querySelectorAll<HTMLButtonElement>(".chip:not(.invoice):not(.local)").forEach((c) => {
     c.onclick = () => {
       inputEl.value = c.textContent ?? "";
       send();
