@@ -4,6 +4,7 @@ import DOMPurify from "dompurify";
 import { Content, GeminiError, Part, UsageMetadata, listModels, streamGenerate } from "./gemini";
 import {
   ChangedRange,
+  TERMINAL_WRITE_TOOLS,
   TOOL_DECLARATIONS,
   TOOL_LABELS,
   ToolContext,
@@ -379,10 +380,10 @@ function setBusy(b: boolean) {
 async function buildContextPrefix(): Promise<string> {
   if (!inExcel()) return "";
   try {
-    const info = await getSelectionInfo(50);
+    const info = await getSelectionInfo(10, false);
     return `[自动附加的上下文] 活动工作表：${info.active_sheet}；当前选区：${info.selection}${
       info.values ? `；选区内容：${JSON.stringify(info.values)}` : ""
-    }${info.formulas ? `；选区公式：${JSON.stringify(info.formulas)}` : ""}\n\n`;
+    }\n\n`;
   } catch {
     return "";
   }
@@ -515,6 +516,7 @@ async function runTurn(userText: string, atts: Attachment[] = []) {
       }
 
       const responses: Part[] = [];
+      let allTerminalOk = calls.length > 0 && calls.every((c) => TERMINAL_WRITE_TOOLS.has(c.name));
       for (const call of calls) {
         const args = (call.args ?? {}) as Record<string, unknown>;
         const card = createToolCard(block, call.name, args);
@@ -522,9 +524,11 @@ async function runTurn(userText: string, atts: Attachment[] = []) {
         if (abort.signal.aborted) {
           card.setStatus("rejected");
           response = { error: "用户已中止" };
+          allTerminalOk = false;
         } else if (!inExcel()) {
           card.setStatus("error");
           response = { error: "当前不在 Excel 环境中，无法执行工具。" };
+          allTerminalOk = false;
         } else {
           let allowed = true;
           if (settings.confirmWrites && WRITE_TOOLS.has(call.name)) {
@@ -535,6 +539,7 @@ async function runTurn(userText: string, atts: Attachment[] = []) {
           if (!allowed) {
             card.setStatus("rejected");
             response = { error: "用户拒绝了此操作。请询问用户希望如何调整。" };
+            allTerminalOk = false;
           } else {
             statusText.textContent = `${TOOL_LABELS[call.name] ?? call.name}…`;
             try {
@@ -547,6 +552,7 @@ async function runTurn(userText: string, atts: Attachment[] = []) {
               card.setStatus("error", msg);
               card.setResult({ error: msg });
               response = { error: msg };
+              allTerminalOk = false;
             }
           }
         }
@@ -554,6 +560,11 @@ async function runTurn(userText: string, atts: Attachment[] = []) {
       }
       history.push({ role: "user", parts: responses });
       if (abort.signal.aborted) break;
+      if (allTerminalOk) {
+        history.push({ role: "model", parts: [{ text: "已完成上述操作。" }] });
+        block.appendChild(el("div", "hint", "✓ 已完成（已省去总结调用以节省额度）。"));
+        break;
+      }
       if (step === MAX_STEPS - 1) addError(block, `已达到单轮最多 ${MAX_STEPS} 步，自动停止。可以输入“继续”。`);
     }
   } catch (e) {
@@ -564,6 +575,7 @@ async function runTurn(userText: string, atts: Attachment[] = []) {
     repairHistory();
     dropInlineData();
     compactOldToolOutputs();
+    trimHistory();
     setBusy(false);
     abort = null;
     renderTurnFooter(block, undoOps, usageTotal, apiCalls);
@@ -591,6 +603,18 @@ function compactOldToolOutputs() {
           p.functionResponse.response = { summary: `[已压缩较早轮次的 ${p.functionResponse.name} 返回结果以节省 token]` };
         }
       }
+}
+
+/** Keeps at most the last 8 messages (~4 turns), starting cleanly on a plain user message. */
+function trimHistory(maxEntries = 8) {
+  if (history.length <= maxEntries) return;
+  let start = history.length - maxEntries;
+  while (start < history.length) {
+    const c = history[start];
+    if (c.role === "user" && !c.parts.some((p) => p.functionResponse)) break;
+    start++;
+  }
+  if (start > 0 && start < history.length) history = history.slice(start);
 }
 
 /* --------------------------- invoice fast path --------------------------- */

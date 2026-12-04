@@ -183,113 +183,122 @@ export async function pushSnapshot(tctx: ToolContext, sheet: string | undefined,
 const S = (description: string) => ({ type: "STRING", description });
 const B = (description: string) => ({ type: "BOOLEAN", description });
 const N = (description: string) => ({ type: "NUMBER", description });
-const SHEET = S("工作表名称。省略则使用当前活动工作表。");
+const SHEET = S("表名，省略为当前表");
 
 export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: "get_workbook_info",
-    description:
-      "获取工作簿结构概览：所有工作表（名称、已用区域、行列数、前几行预览、表格、图表数量）、活动工作表、当前选区、定义的名称。开始任何任务前先调用它了解结构。",
+    description: "获取各工作表名称、已用范围、行列数、表/图数量及定义名称。",
     parameters: { type: "OBJECT", properties: {} },
   },
   {
     name: "read_range",
-    description:
-      "读取单元格区域的计算值（values 二维数组）。默认不返回公式源码以节省 token；仅当需要查看或修改公式时才传 include_formulas=true。大区域会被截断，可分段读取。",
+    description: "读区域计算值(values)。默认不返回公式，仅需查/改公式时传 include_formulas=true。",
     parameters: {
       type: "OBJECT",
       properties: {
         sheet: SHEET,
-        address: S("A1 格式地址，例如 'A1:F50'，也可以是 'Sheet2!B2:D10'。"),
-        include_formulas: B("是否同时返回公式源码，默认 false。仅排查/编辑公式时设为 true。"),
-        include_number_format: B("是否同时返回数字格式，默认 false。"),
+        address: S("A1地址，如 'A1:F50' 或 'Sheet2!B2:D10'"),
+        include_formulas: B("返回公式源码，默认false"),
+        include_number_format: B("返回数字格式，默认false"),
       },
       required: ["address"],
     },
   },
   {
     name: "get_selection",
-    description: "获取用户当前选中的区域地址及其内容。",
+    description: "获取当前选区地址和内容。",
     parameters: { type: "OBJECT", properties: {} },
   },
   {
     name: "write_range",
-    description:
-      "从 start_cell 开始写入一个二维数组（按行）。以 '=' 开头的字符串作为公式写入；数字直接写成 '123.45' 这样的字符串即可。公式必须使用英文函数名和英文逗号分隔参数（例如 =SUM(A1:A10)、=IF(A1>0,\"是\",\"否\")）。尽量使用公式引用而不是硬编码计算结果。返回写入地址、公式计算结果和错误单元格。",
+    description: "从 start_cell 写二维数组。'=' 开头为公式(英文函数名和逗号)。返回计算结果和错误。",
     parameters: {
       type: "OBJECT",
       properties: {
         sheet: SHEET,
-        start_cell: S("左上角起始单元格，例如 'B2'。"),
-        values: {
-          type: "ARRAY",
-          description: "二维数组，外层为行，内层为列。",
-          items: { type: "ARRAY", items: { type: "STRING" } },
-        },
+        start_cell: S("左上角单元格，如 'B2'"),
+        values: { type: "ARRAY", description: "二维数组(行×列)", items: { type: "ARRAY", items: { type: "STRING" } } },
       },
       required: ["start_cell", "values"],
     },
   },
   {
     name: "clear_range",
-    description: "清除一个或多个区域的内容、格式或全部。多个不连续区域可用英文逗号分隔一次清除（如 'A56:B56,D56,G56:H56,M56:O56'）。",
+    description: "清除区域内容/格式/全部。可用逗号分隔多个区域一次清除，如 'A56:B56,D56'。",
     parameters: {
       type: "OBJECT",
       properties: {
         sheet: SHEET,
-        address: S("A1 格式地址，支持逗号分隔多个区域，如 'A56:B56,D56,G56:H56'。"),
-        what: { type: "STRING", enum: ["contents", "formats", "all"], description: "清除内容，默认 contents。" },
+        address: S("A1地址，支持逗号分隔多区域"),
+        what: { type: "STRING", enum: ["contents", "formats", "all"], description: "默认contents" },
       },
       required: ["address"],
     },
   },
   {
     name: "format_range",
-    description: "设置区域格式。仅传入需要修改的属性。",
+    description: "设置区域格式(仅传需修改项)。改整列宽传 'C:C' + column_width 或 autofit_columns。",
     parameters: {
       type: "OBJECT",
       properties: {
         sheet: SHEET,
-        address: S("A1 格式地址。"),
+        address: S("A1地址"),
         bold: B("粗体"),
         italic: B("斜体"),
-        font_color: S("字体颜色，如 '#FF0000'"),
+        font_color: S("字体色 '#FF0000'"),
         font_size: N("字号"),
-        fill_color: S("填充色，如 '#FFF2CC'；传 'none' 清除填充"),
-        number_format: S("数字格式，如 '#,##0.00'、'0.0%'、'yyyy-mm-dd'"),
+        fill_color: S("填充色 '#FFF2CC' 或 'none'"),
+        number_format: S("数字格式如 '#,##0.00'"),
         horizontal_alignment: { type: "STRING", enum: ["Left", "Center", "Right", "General"] },
         wrap_text: B("自动换行"),
-        borders: { type: "STRING", enum: ["all", "outline", "none"], description: "边框" },
-        merge: B("true 合并单元格，false 取消合并"),
-        autofit_columns: B("自动调整列宽"),
-        column_width: N("列宽（磅）"),
+        borders: { type: "STRING", enum: ["all", "outline", "none"] },
+        merge: B("合并/取消合并"),
+        autofit_columns: B("自适应列宽"),
+        column_width: N("列宽(磅)"),
+      },
+      required: ["address"],
+    },
+  },
+  {
+    name: "get_data_validation",
+    description: "读取区域的数据验证(下拉菜单)规则和引用公式。",
+    parameters: {
+      type: "OBJECT",
+      properties: { sheet: SHEET, address: S("A1地址") },
+      required: ["address"],
+    },
+  },
+  {
+    name: "set_data_validation",
+    description:
+      "设置或清除下拉菜单(列表数据验证)。source 可为引用公式(如 \"='参数'!$E$5:$E$11\" 或 \"=INDIRECT(\\\"'参数'!$E$5:$E$11\\\")\")或逗号分隔文本(如 \"是,否\")。",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        sheet: SHEET,
+        address: S("目标区域，如 'N5:N304'"),
+        source: S("下拉来源公式或逗号分隔选项"),
+        clear: B("true 清除数据验证"),
       },
       required: ["address"],
     },
   },
   {
     name: "insert_cells",
-    description: "在指定地址插入空白单元格/整行/整列（例如 '5:7' 插入3行，'C:C' 插入一列）。",
+    description: "插入空白单元格/行('5:7')/列('C:C')。",
     parameters: {
       type: "OBJECT",
-      properties: {
-        sheet: SHEET,
-        address: S("A1 格式地址"),
-        shift: { type: "STRING", enum: ["down", "right"], description: "现有单元格移动方向" },
-      },
+      properties: { sheet: SHEET, address: S("A1地址"), shift: { type: "STRING", enum: ["down", "right"] } },
       required: ["address", "shift"],
     },
   },
   {
     name: "delete_cells",
-    description: "删除单元格/整行/整列。",
+    description: "删除单元格/行/列。",
     parameters: {
       type: "OBJECT",
-      properties: {
-        sheet: SHEET,
-        address: S("A1 格式地址"),
-        shift: { type: "STRING", enum: ["up", "left"], description: "剩余单元格移动方向" },
-      },
+      properties: { sheet: SHEET, address: S("A1地址"), shift: { type: "STRING", enum: ["up", "left"] } },
       required: ["address", "shift"],
     },
   },
@@ -298,7 +307,7 @@ export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
     description: "新建工作表。",
     parameters: {
       type: "OBJECT",
-      properties: { name: S("新工作表名称"), activate: B("是否切换到该表，默认 true") },
+      properties: { name: S("表名"), activate: B("是否激活，默认true") },
       required: ["name"],
     },
   },
@@ -307,40 +316,30 @@ export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
     description: "重命名工作表。",
     parameters: {
       type: "OBJECT",
-      properties: { sheet: S("原名称"), new_name: S("新名称") },
+      properties: { sheet: S("原表名"), new_name: S("新表名") },
       required: ["sheet", "new_name"],
     },
   },
   {
     name: "create_table",
-    description: "将区域转换为 Excel 表格（ListObject）。",
+    description: "将区域转为 Excel 表格。",
     parameters: {
       type: "OBJECT",
-      properties: {
-        sheet: SHEET,
-        address: S("包含表头的数据区域"),
-        has_headers: B("首行是否为表头，默认 true"),
-        name: S("表格名称（可选，不能有空格）"),
-        style: S("表格样式，如 'TableStyleMedium2'"),
-      },
+      properties: { sheet: SHEET, address: S("数据区域"), has_headers: B("含表头，默认true"), name: S("表名"), style: S("样式") },
       required: ["address"],
     },
   },
   {
     name: "create_chart",
-    description: "基于数据区域创建图表。",
+    description: "基于数据区域建图表。",
     parameters: {
       type: "OBJECT",
       properties: {
         sheet: SHEET,
-        data_address: S("数据区域（含表头）"),
-        chart_type: {
-          type: "STRING",
-          description:
-            "图表类型，如 ColumnClustered, ColumnStacked, BarClustered, Line, LineMarkers, Pie, Doughnut, Area, XYScatter",
-        },
-        title: S("图表标题"),
-        anchor_cell: S("图表左上角放置的单元格，如 'H2'"),
+        data_address: S("数据区域"),
+        chart_type: S("如 ColumnClustered, Line, Pie, BarClustered, Area, XYScatter"),
+        title: S("标题"),
+        anchor_cell: S("放置单元格如 'H2'"),
         series_by: { type: "STRING", enum: ["auto", "columns", "rows"] },
       },
       required: ["data_address", "chart_type"],
@@ -348,38 +347,34 @@ export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
   },
   {
     name: "sort_range",
-    description: "按某列排序区域。",
+    description: "按列排序区域。",
     parameters: {
       type: "OBJECT",
       properties: {
         sheet: SHEET,
-        address: S("要排序的区域"),
-        column_index: N("排序依据列，相对于区域首列的 0 基索引"),
-        ascending: B("升序，默认 true"),
-        has_headers: B("首行是否为表头，默认 true"),
+        address: S("区域"),
+        column_index: N("0基列索引"),
+        ascending: B("升序，默认true"),
+        has_headers: B("含表头，默认true"),
       },
       required: ["address", "column_index"],
     },
   },
   {
     name: "find_in_workbook",
-    description: "在所有工作表中搜索文本，返回匹配单元格地址。",
+    description: "全工作簿搜索文本。",
     parameters: {
       type: "OBJECT",
-      properties: {
-        text: S("要搜索的文本"),
-        match_case: B("区分大小写"),
-        complete_match: B("整个单元格完全匹配"),
-      },
+      properties: { text: S("搜索文本"), match_case: B("区分大小写"), complete_match: B("完全匹配") },
       required: ["text"],
     },
   },
   {
     name: "select_range",
-    description: "在 Excel 中选中并跳转到某个区域，方便用户查看。",
+    description: "选中并跳转到指定区域。",
     parameters: {
       type: "OBJECT",
-      properties: { sheet: SHEET, address: S("A1 格式地址") },
+      properties: { sheet: SHEET, address: S("A1地址") },
       required: ["address"],
     },
   },
@@ -389,6 +384,7 @@ export const WRITE_TOOLS = new Set([
   "write_range",
   "clear_range",
   "format_range",
+  "set_data_validation",
   "insert_cells",
   "delete_cells",
   "add_sheet",
@@ -398,6 +394,18 @@ export const WRITE_TOOLS = new Set([
   "sort_range",
 ]);
 
+/** Pure terminal actions: when all calls in a step are in this set and succeed, we can skip the final summary API call. */
+export const TERMINAL_WRITE_TOOLS = new Set([
+  "format_range",
+  "set_data_validation",
+  "clear_range",
+  "sort_range",
+  "rename_sheet",
+  "create_table",
+  "create_chart",
+  "select_range",
+]);
+
 export const TOOL_LABELS: Record<string, string> = {
   get_workbook_info: "查看工作簿结构",
   read_range: "读取区域",
@@ -405,6 +413,8 @@ export const TOOL_LABELS: Record<string, string> = {
   write_range: "写入单元格",
   clear_range: "清除区域",
   format_range: "设置格式",
+  get_data_validation: "查看下拉验证",
+  set_data_validation: "设置下拉验证",
   insert_cells: "插入单元格",
   delete_cells: "删除单元格",
   add_sheet: "新建工作表",
@@ -488,14 +498,6 @@ async function getWorkbookInfo() {
     });
     await ctx.sync();
 
-    const previews = used.map((u) => {
-      if (u.isNullObject) return null;
-      const p = u.getCell(0, 0).getResizedRange(Math.min(3, u.rowCount) - 1, Math.min(20, u.columnCount) - 1);
-      p.load("values");
-      return p;
-    });
-    await ctx.sync();
-
     return {
       active_sheet: active.name,
       selection: sel.address,
@@ -507,7 +509,6 @@ async function getWorkbookInfo() {
           used_range: u.isNullObject ? null : stripSheet(u.address),
           rows: u.isNullObject ? 0 : u.rowCount,
           columns: u.isNullObject ? 0 : u.columnCount,
-          preview_first_rows: previews[i]?.values.map((row) => row.map(trimValue)) ?? [],
           tables: ws.tables.items.map((t) => t.name),
           charts: ws.charts.items.length,
         };
@@ -830,6 +831,54 @@ async function selectRange(a: Args): Promise<ToolResult> {
   return { response: { selected: `${t.sheet}!${t.address}` } };
 }
 
+async function getDataValidation(a: Args): Promise<ToolResult> {
+  const t = await resolveTarget(a);
+  const info = await Excel.run(async (ctx) => {
+    const r = ctx.workbook.worksheets.getItem(t.sheet).getRange(t.address);
+    const dv = r.dataValidation;
+    dv.load(["type", "rule", "ignoreBlanks"]);
+    await ctx.sync();
+    return { address: `${t.sheet}!${t.address}`, type: dv.type, rule: dv.rule, ignoreBlanks: dv.ignoreBlanks };
+  });
+  return { response: info };
+}
+
+async function setDataValidation(a: Args, tctx: ToolContext): Promise<ToolResult> {
+  const t = await resolveTarget(a);
+  const prev = await Excel.run(async (ctx) => {
+    const dv = ctx.workbook.worksheets.getItem(t.sheet).getRange(t.address).dataValidation;
+    dv.load(["type", "rule"]);
+    await ctx.sync();
+    return { type: dv.type, rule: dv.rule ? JSON.parse(JSON.stringify(dv.rule)) : null };
+  });
+  const doClear = a.clear === true;
+  const source = str(a.source);
+  if (!doClear && !source) throw new Error("缺少 source（下拉来源）或 clear=true");
+
+  await Excel.run(async (ctx) => {
+    const dv = ctx.workbook.worksheets.getItem(t.sheet).getRange(t.address).dataValidation;
+    if (doClear) {
+      dv.clear();
+    } else {
+      dv.rule = { list: { inCellDropDown: true, source: source! } };
+    }
+    await ctx.sync();
+  });
+
+  tctx.undo.push(async () => {
+    await Excel.run(async (ctx) => {
+      const dv = ctx.workbook.worksheets.getItem(t.sheet).getRange(t.address).dataValidation;
+      if (!prev.rule || prev.type === "None" || prev.type === "MixedCriteria") dv.clear();
+      else dv.rule = prev.rule;
+      await ctx.sync();
+    });
+  });
+  return {
+    response: { [doClear ? "cleared_validation" : "set_validation"]: `${t.sheet}!${t.address}`, source: source ?? null },
+    changed: [t],
+  };
+}
+
 export async function selectAddress(sheet: string, address: string) {
   await Excel.run(async (ctx) => {
     const ws = ctx.workbook.worksheets.getItem(sheet);
@@ -839,7 +888,7 @@ export async function selectAddress(sheet: string, address: string) {
   });
 }
 
-export async function getSelectionInfo(maxCells = 200) {
+export async function getSelectionInfo(maxCells = 200, includeFormulas = false) {
   return Excel.run(async (ctx) => {
     const r = ctx.workbook.getSelectedRange();
     r.load("address,cellCount");
@@ -848,10 +897,10 @@ export async function getSelectionInfo(maxCells = 200) {
     await ctx.sync();
     const out: Record<string, unknown> = { active_sheet: ws.name, selection: r.address, cell_count: r.cellCount };
     if (r.cellCount <= maxCells) {
-      r.load("values,formulas");
+      r.load(includeFormulas ? ["values", "formulas"] : ["values"]);
       await ctx.sync();
       out.values = r.values.map((row) => row.map(trimValue));
-      if (r.formulas.some((row) => row.some((f) => typeof f === "string" && f.startsWith("="))))
+      if (includeFormulas && r.formulas.some((row) => row.some((f) => typeof f === "string" && f.startsWith("="))))
         out.formulas = r.formulas;
     }
     return out;
@@ -869,13 +918,17 @@ export async function executeTool(name: string, args: Args, tctx: ToolContext): 
       };
     }
     case "get_selection":
-      return { response: await getSelectionInfo(MAX_READ_CELLS) };
+      return { response: await getSelectionInfo(MAX_READ_CELLS, true) };
     case "write_range":
       return writeRange(args, tctx);
     case "clear_range":
       return clearRange(args, tctx);
     case "format_range":
       return formatRange(args, tctx);
+    case "get_data_validation":
+      return getDataValidation(args);
+    case "set_data_validation":
+      return setDataValidation(args, tctx);
     case "insert_cells":
       return insertCells(args, tctx);
     case "delete_cells":
